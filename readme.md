@@ -1,242 +1,135 @@
-# Identifying the Achilles' Heel: An Iterative Method for Dynamically Uncovering Factual Errors in Large Language Models
+# HalluHunter
 
-<p align="center" style="font-size: larger;">
-  <a href="https://arxiv.org/abs/2401.00761">Identifying the Achilles' Heel: An Iterative Method for Dynamically Uncovering Factual Errors in Large Language Models</a>
-</p>
+**Identifying the Achilles' Heel: An Iterative Method for Dynamically Uncovering Factual Errors in Large Language Models** — Findings of ACL 2026.
 
-<div>
-  <p align="center" style="font-size: larger;">
-    <strong>ACL 2026 Findings </strong>
-  </p>
-</div>
+[Paper](https://aclanthology.org/2026.findings-acl.1714/) · [PDF](https://aclanthology.org/2026.findings-acl.1714.pdf) · [Architecture and research notes](docs/architecture.md)
 
+![HalluHunter framework](assets/halluhunter.png)
 
+HalluHunter probes language models for factual errors using Wikidata triples. It generates single-hop or multi-hop questions, assesses answers, and adaptively selects further questions using relation-level performance and embedding similarity.
 
-## What's New?
+This version reorganizes the original research code into an installable package, with shared inference and preprocessing, validated configuration, offline tests, and legacy import aliases. It retains the released question-generation rules and adaptive strategies, with the bug fixes and scientific limitations described in [the migration notes](docs/architecture.md). The original release remains available at commit `bffb4c8`.
 
-<p align="center">
+## Install
 
-![figure4](./assets/halluhunter.png)
+Python 3.12 or later:
 
-</p>
-Large Language Models (LLMs) like ChatGPT are foundational in various applications due to their extensive knowledge from pre-training and fine-tuning. Despite this, they are prone to generating factual and commonsense errors, raising concerns in critical areas like healthcare, journalism, and education to mislead users. Current methods for evaluating LLMs' veracity are limited by the need for extensive human labor, test data contamination, or limited scope, hindering efficient and effective exposure of errors. To address these challenges, we propose HalluHunter, a novel, fully automated framework for systematically uncovering factual inaccuracies in LLMs. HalluHunter employs a knowledge-graph-based approach, extracting fact triplets to generate diverse question types for single- and multi-hop reasoning using rule-based Natural Language Processing (NLP) techniques. Its iterative process starts with random triplet selection for question generation, followed by adaptive selection in subsequent iterations, targeting triplets where LLMs frequently err based on their performance analysis. Our extensive tests on nine prominent LLMs reveal that HalluHunter can trigger factual errors in up to 55% of tested questions. Moreover, we demonstrate that HalluHunter's test cases, particularly in adaptive selection, could further expose the weaknesses in benchmarking the factuality in LLMs meanwhile maintaining the coverage of questions. 
-
-
-
-## HalluHunter
-
-A lightweight framework to generate and iterate QA (question-answer) datasets from knowledge graph triples. It supports single-hop and multi-hop pipelines, LLM-based question filtering/diversification, embedding-backed retrieval, and optional Neo4j graph storage.
-
-## End-to-End Flow (How HalluHunter Works)
-
-HalluHunter follows an iterative pipeline from topic constraints to triplets, then to embeddings, then to generated QA sets and evaluation loops.
-
-```
-Topic constraints (data/*.json)
-  -> Wikidata SPARQL triplet retrieval
-  -> Graph + text artifact creation
-  -> Embedding model training (PyKEEN)
-  -> Question generation (WH / Yes-No / MC)
-  -> LLM answering + scoring
-  -> Iterative hard-case selection (next loop)
+```bash
+git clone https://github.com/Mysterchan/HalluHunter.git
+cd HalluHunter
+uv sync --extra research --extra dev
+uv run python -m spacy download en_core_web_lg
 ```
 
-### 1) Define topic constraints in `data/*.json`
+Flair's `SequenceTagger.load("ner")` and WH scoring's `SentenceTransformer("all-MiniLM-L6-v2")` download pretrained models on their first use. Budget for those downloads before running experiments. spaCy's model must be installed explicitly; HalluHunter does not install packages during execution.
 
-The `data` folder contains example topic-query constraints used to build Wikidata queries:
+For configuration checks, inference utilities, or core development, `uv sync --extra dev` suffices. For pip, create a virtual environment and run `python -m pip install -e '.[research,dev]'` instead.
 
-- `data/stem.json`
-- `data/social_science.json`
-- `data/humanity.json`
+Optional extras:
 
-Each file is a JSON array of dictionaries. Each dictionary defines one topic filter using human-readable Wikidata relation/value labels. Example:
+- `research`: NLP models, PyTorch, pandas, PyKEEN, and semantic scoring.
+- `neo4j`: optional graph visualization/export.
+- `translation`: optional back-translation instead of GPT paraphrasing.
+- `dev`: tests, lint, formatting, and build tools.
 
-```json
-[
-  {"instance of": "scientific journal", "main subject": "computer science"},
-  {"instance of": "human", "field of work": "mathematics"},
-  {"instance of": "disease"}
-]
+## Configure a provider
+
+Copy `.env.example` to `.env` and set the API key for your chosen provider. Environment variables take precedence over `.env` and legacy `apikey.json`. OpenAI and Gemini default to their official endpoints. `OPENAI_BASE_URL`, `DEEPSEEK_BASE_URL`, `DASHSCOPE_BASE_URL`, and `GEMINI_BASE_URL` permit explicit compatible-endpoint overrides.
+
+The wrapper uses the OpenAI-compatible Chat Completions protocol. Native Anthropic API calls are not supported. Model names must be valid for the provider you select.
+
+## Run
+
+Validate configuration without API calls, training, or model downloads:
+
+```bash
+uv run halluhunter \
+  --out-file-name stem \
+  --topics-path data/stem.json \
+  --dry-run
 ```
 
-You can edit these files directly to explore different domains. HalluHunter will convert the labels (for example `instance of`, `mathematics`) into Wikidata identifiers internally before querying.
+Single-hop yes/no experiment:
 
-Practical tips when editing:
-
-- Use real Wikidata property/entity labels in English.
-- You can put one or multiple relation-value pairs in the same object.
-- Add more objects in the array to broaden coverage.
-
-### 2) Collect fact triplets from Wikidata
-
-During preprocessing, HalluHunter:
-
-- Converts each label in your topic constraints to Wikidata IDs.
-- Builds SPARQL query clauses from these constraints.
-- Retrieves fact triplets in the form `(subject, relation, object)`.
-- Cleans noisy rows and stores a subject-to-topic mapping.
-
-This stage is implemented in `src/algorithm/preprocess.py` (`Preprocessor`).
-
-### 3) Build graph/text artifacts
-
-From retrieved triplets, the framework creates:
-
-- A directed graph artifact (`graph/*.gpickle`).
-- Triplet text files (`text/*_triplets.txt` and sampled `*_random_triplets.txt`).
-- A topic mapping file (`text/*_topic_mapping.json`).
-
-These files are then used by downstream embedding and question-generation stages.
-
-### 4) Train an embedding model over triplets
-
-If `--embedding_training` is enabled, HalluHunter trains a knowledge-graph embedding model (PyKEEN, QuatE) from the collected triplets.
-
-Outputs include:
-
-- Trained embedding model checkpoint.
-- Entity ID map (used for nearest-neighbor retrieval).
-
-These embeddings are later used to retrieve semantically related entities, especially for choosing distractors and selecting difficult triplets during iteration.
-
-If you already have precomputed artifacts, you can skip this stage by setting `--embedding_training` to false and passing:
-
-- `--text_path`
-- `--topic_map_path`
-- `--embedding_model_path`
-- `--embedding_map_path`
-
-### 5) Generate questions from triplets
-
-Question generation uses rule-based NLP over `(subject, relation, object)` triplets to produce:
-
-- WH questions
-- Yes/No questions
-- Multiple-choice questions
-
-Optional steps include:
-
-- Grammar checking (`--check_grammar`, requires `GINGER_IT_API_KEY`)
-- Diversification/filtering with LLM or translation strategy
-
-Generated question files are saved under `question/`.
-
-### 6) Ask LLMs and iterate on hard cases
-
-After an initial question batch is asked and scored, HalluHunter enters iterative loops:
-
-- Analyze model performance on current questions.
-- Use embeddings + exploration/exploitation strategy to select triplets likely to expose errors.
-- Generate the next batch of targeted questions.
-- Re-evaluate and continue for `--number_of_loops`.
-
-Results and per-loop outputs are stored under `result/` (plus optional report JSON).
-
-### 7) Single-hop vs multi-hop
-
-- `--mode single-hop`: standard flow in `src/algorithm/main.py`.
-- `--mode multi-hop`: extended exploration logic in `src/algorithm_mh/main.py`.
-
-Both modes share the same high-level lifecycle: topic constraints -> triplets -> embeddings -> question generation -> iterative evaluation.
-
-**Quick Start**
-- **Python:** : Requires Python >=3.13.
-- **Install:** Create a venv and install the package in editable mode:
-
-```
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-```
-
-**Configuration (LLM & APIs)**
-- **LLM keys:** HalluHunter reads API keys from environment variables, `.env`, or an `apikey.json` in the repository root. Example environment variable names for OpenAI: `OPENAI_API_KEY` or `OPENAI_KEY`.
-- **Alternative:** create `apikey.json` with providers, e.g. `{ "openai": "sk-..." }`.
-- **Base URLs:** You can set provider base URLs via `OPENAI_BASE_URL`, etc., or rely on defaults defined in `src/llm/config.py`.
-- **Ginger grammar API:** If you want grammar checking, set `GINGER_IT_API_KEY` in your environment.
-
-**Running the pipeline (CLI)**
-The primary entrypoint is `src/pipeline.py`. Example minimal runs:
-
-Generate using default settings (single-hop):
-
-```
-python src/pipeline.py --mode single-hop --out_file_name stem --topics_path data/stem.json --question_generate_flag
-```
-
-Generate using OpenAI (example):
-
-```
-export OPENAI_API_KEY="sk-..."
-python src/pipeline.py \
-  --mode single-hop \
-  --out_file_name stem \
-  --topics_path data/stem.json \
-  --question_generate_flag \
+```bash
+uv run halluhunter \
+  --out-file-name stem \
+  --topics-path data/stem.json \
+  --question-type yes_no \
+  --number-of-questions-per-loop 20 \
+  --number-of-loops 2 \
+  --batch-size 5 \
   --model gpt-4o \
-  --provider openai \
-  --temperature 0.7 \
-  --number_of_loops 5
+  --provider openai
 ```
 
-Key CLI flags:
-- `--mode`: `single-hop` or `multi-hop`.
-- `--out_file_name`: prefix for output files (timestamp appended).
-- `--topics_path`: path to topics JSON (e.g., `data/stem.json`).
-- `--question_generate_flag`: enable question generation stage.
-- `--embedding_training`: train embeddings from retrieved triples. To skip training, provide `--text_path`, `--topic_map_path`, `--embedding_model_path`, and `--embedding_map_path`.
-- `--model`, `--provider`, `--temperature`: LLM settings used by the question filtering/QA stages.
-- `--hops`: for multi-hop runs, number of hops to explore.
+This command retrieves Wikidata facts, trains a QuatE embedding model, generates and asks an initial set of 20 questions, then attempts **two additional adaptive rounds**. Live runs use external services and can incur model-provider charges. Start small to inspect question quality and coverage.
 
-Output directories (created automatically):
-- `graph` — serialized graph files (gpickle) when building/visualizing graphs.
-- `text` — preprocessed triples saved as text used for embedding training or waiving it.
-- `question` — generated question files.
-- `result` — question+answer pairs and related outputs.
+For multi-hop experiments, add `--mode multi-hop --hops 2` and use `--question-type yes_no` or `MC`. Single-hop also supports `wh`. Use `--diversify-method GPT` to enable optional LLM paraphrasing, or another nonempty value for back-translation with the `translation` extra. Use `--check-grammar-flag` for the optional Ginger API check.
 
-**Programmatic usage**
-You can use the pipeline classes directly. Example:
+To collect and train artifacts without generating questions, add `--no-question-generate-flag`. To reuse existing artifacts:
 
-```py
-from algorithm.main import HalluHunter
+```bash
+uv run halluhunter \
+  --out-file-name reuse \
+  --no-embedding-training \
+  --text-path text/RUN_triplets.txt \
+  --topic-map-path text/RUN_topic_mapping.json \
+  --embedding-model-path embedding_model/RUN/trained_model.pkl \
+  --embedding-map-path embedding_model/RUN/training_triples/entity_to_id.tsv \
+  --question-type yes_no
+```
 
-runner = HalluHunter(
+A multi-hop run can also receive `--graph-path graph/RUN.gpickle`; otherwise it reconstructs the graph from the triples. Load pickle/torch artifacts only from a source you trust. Run `uv run halluhunter --help` for all options. Underscore aliases such as `--batch_size` are accepted; boolean flags use `--flag` / `--no-flag`, rather than a string `false`.
+
+## Python API
+
+```python
+from halluhunter import HalluHunter, PipelineConfig
+
+config = PipelineConfig(
     out_file_name="stem",
     topics_path="data/stem.json",
-    graph_dir="graph",
-    text_dir="text",
-    neo4j_url=None,
-    neo4j_username=None,
-    neo4j_password=None,
-    question_generate_flag=True,
+    question_type="yes_no",
+    number_of_questions_per_loop=20,
+    number_of_loops=2,
+    batch_size=5,
     model="gpt-4o",
     provider="openai",
+    temperature=0.0,
 )
-
-runner.run()
+HalluHunter(config=config).run()
 ```
 
-**Where to look in the code**
-- `src/pipeline.py`: CLI wrapper and common arguments.
-- `src/algorithm/main.py`: `HalluHunter` pipeline class (single-hop flow: preprocessor → question generator → iterator).
-- `src/algorithm_mh/main.py`: multi-hop variant (multi-hop exploration logic).
-- `src/llm/config.py` and `src/llm/llm.py`: LLM configuration and wrapper. See these for how the environment, `.env`, or `apikey.json` are used.
-- `src/gingerit.py`: optional grammar-check helper (requires `GINGER_IT_API_KEY`).
+Use `HalluHunterMH` with `mode="multi-hop"` for multi-hop experiments. Keyword construction such as `HalluHunter(out_file_name="stem", topics_path="data/stem.json")` and the legacy imports `algorithm.main.HalluHunter` / `algorithm_mh.main.HalluHunterMH` remain supported after installation. Prefer the installed CLI or `python -m halluhunter`; `src/pipeline.py` is a compatibility entry point.
 
-**Notes & tips**
-- The pipeline will automatically create directories indicated by flags if they do not exist.
-- To skip embedding training and provide precomputed artifacts set `--embedding_training` to false and pass the respective `--text_path`, `--topic_map_path`, `--embedding_model_path`, and `--embedding_map_path`.
-- Use `--check_grammar` to enable grammar checking of generated questions (requires `GINGER_IT_API_KEY`).
-- For reproducible runs set `--seed`.
+## Artifacts and recovery
 
-**Dependencies**
-- See `pyproject.toml` for the full list; notable packages include `openai`, `sentence-transformers`, `spacy`, `networkx`, `neo4j`, and `pandas`.
+Each run has a timestamp and random suffix. Question and result directories are isolated by run ID, preventing subsequent experiments from overwriting earlier rounds. The result directory contains a redacted configuration manifest and the default `report.json`.
 
-**License & Contributing**
-- This project contains a research-oriented pipeline. If you want help improving docs, adding CI, or packaging, open an issue or submit a PR.
+- `text/RUN_triplets.txt`: tab-separated subject, relation, object labels.
+- `text/RUN_topic_mapping.json`: subject label to topic.
+- `graph/RUN.gpickle`: directed graph projection used for multi-hop traversal.
+- `embedding_model/RUN/`: PyKEEN model and entity mapping.
+- `question/RUN/`: generated question arrays and multi-hop candidate paths.
+- `result/RUN/`: answers and per-round reports. **Answer files with a `.json` suffix are JSON Lines**, retained for compatibility; the report/config files are regular JSON.
 
-Enjoy exploring and generating QA data with HalluHunter!
+`question_asking(...)` can resume an interrupted initial inference batch when called again with the **same question list and output path**. A sidecar input manifest binds every row to its input; a durable completion journal recovers completed requests after a process interruption. Successful batches compact back into ordered JSONL. Completed rows are skipped, failed rows remain pending, and mismatched inputs are rejected. Each checkpoint path must have one writer. A request completed by a provider just before a crash can still be billed again if its answer was not persisted.
 
-**License**
+The top-level CLI starts a new experiment each time; it does not automatically resume a complete adaptive experiment. Old checkpoints without input manifests must use a fresh output path.
 
-- This project is released under the Apache 2.0 License. See [LICENSE](LICENSE) for details.
+## Development and validation
+
+```bash
+uv sync --extra dev
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run pytest -q
+uv build
+```
+
+Core tests run without pretrained models, keys, or network access. Additional research fixtures run when NumPy, pandas and PyTorch are installed (included in `research`); they cover preprocessing, bounded embedding retrieval, and real single-hop/multi-hop adaptive rounds using a fake LLM and small injected NLP resources. CI runs both groups. These checks do **not** reproduce the paper's full experiments or validate live provider/Wikidata/Neo4j/model-download integrations.
+
+## License
+
+[Apache License 2.0](LICENSE).

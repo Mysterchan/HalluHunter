@@ -1,19 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "halluhunter"
-version = "0.1.0"
-requires-python = ">=3.13"
-dependencies = [
-    "bs4>=0.0.2",
-    "flair>=0.15.1",
-    "googletrans>=4.0.2",
-    "neo4j>=6.2.0",
-    "networkx>=3.6.1",
-    "openai>=2.41.0",
-    "pandas>=3.0.3",
-    "pykeen>=1.11.1",
-    "requests>=2.34.2",
-    "sentence-transformers>=5.5.1",
-    "spacy>=3.8.14",
-    "sparqlwrapper>=2.0.0",
-    "tqdm>=4.68.1",
-]
+version = "0.2.0"
+description = "Adaptive knowledge-graph-based hallucination discovery for language models"
+readme = "readme.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["openai>=1.78,<3", "requests>=2.32,<3", "tqdm>=4.67,<5", "networkx>=3.4,<4"]
+
+[project.optional-dependencies]
+research = ["numpy>=1.26,<3", "pandas>=2.2,<3", "spacy>=3.8,<4", "flair>=0.15,<1", "pykeen>=1.11,<2", "sentence-transformers>=4.1,<6", "torch>=2.2,<3"]
+neo4j = ["neo4j>=5,<7"]
+translation = ["googletrans>=4.0.2,<5"]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "build>=1.2,<2"]
+
+[project.urls]
+Repository = "https://github.com/Mysterchan/HalluHunter"
+Paper = "https://aclanthology.org/2026.findings-acl.1714/"
+
+[tool.setuptools]
+py-modules = ["gingerit"]
+
+[project.scripts]
+halluhunter = "halluhunter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/algorithm*/*.py" = ["F403", "F401"]
+"src/llm/*.py" = ["F403", "F401"]
+"src/gingerit.py" = ["F403"]
+
+"tests/test_research.py" = ["E402"]
